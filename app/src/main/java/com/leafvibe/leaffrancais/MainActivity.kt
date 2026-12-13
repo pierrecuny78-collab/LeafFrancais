@@ -22,7 +22,7 @@ import android.util.Base64
 
 private val accent=Color(0xFFF97316)
 private const val alias="leaffrancais_aes"
-data class DictionaryEntry(val id:Long,val name:String,val definition:String,val category:String,val collection:String)
+data class DictionaryEntry(val id:Long,val name:String,val definition:String,val category:String="Vocabulaire",val collection:String="Mes mots")
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
   val prefs=getSharedPreferences("leaffrancais",MODE_PRIVATE)
