@@ -35,7 +35,18 @@ class MainActivity:ComponentActivity(){
   fun encrypt(s:String):String {val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());val iv=c.iv;val data=c.doFinal(s.toByteArray(Charsets.UTF_8));return Base64.encodeToString(iv+data,Base64.NO_WRAP)}
   fun decrypt(s:String):String {val all=Base64.decode(s,Base64.NO_WRAP);val iv=all.copyOfRange(0,12);val data=all.copyOfRange(12,all.size);val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,iv));return String(c.doFinal(data),Charsets.UTF_8)}
   val raw=runCatching{JSONArray(prefs.getString("records","[]"))}.getOrElse{JSONArray()}
-  val initial=(0 until raw.length()).mapNotNull{i->raw.optJSONObject(i)?.let{o->runCatching{Triple(o.getLong("id"),o.getString("name"),decrypt(o.getString("secret")))}.getOrNull()}}
+  val initial=(0 until raw.length()).mapNotNull{i->raw.optJSONObject(i)?.let{o->runCatching{Triple(o.getLong("id"),o.getString("name"),decrypt(o.getString("secret")))}.getOrNull()}}.ifEmpty{listOf(
+   Triple(1L,"abécédaire","Livre ou liste présentant les lettres d'un alphabet."),
+   Triple(2L,"bienveillance","Disposition à vouloir le bien d'autrui et à agir avec attention."),
+   Triple(3L,"concision","Qualité d'un propos exprimé en peu de mots, sans perdre l'essentiel."),
+   Triple(4L,"éphémère","Qui ne dure qu'un temps très court."),
+   Triple(5L,"équivoque","Qui peut être compris de plusieurs façons."),
+   Triple(6L,"persévérance","Volonté de poursuivre un effort malgré les difficultés."),
+   Triple(7L,"nuance","Différence légère qui précise le sens ou la valeur d'une chose."),
+   Triple(8L,"résilience","Capacité à se reconstruire après une difficulté."),
+   Triple(9L,"serein","Calme, paisible, sans agitation."),
+   Triple(10L,"ténacité","Fermeté à poursuivre un objectif malgré les obstacles.")
+  )}
   setContent{
    var query by remember{mutableStateOf("")};var name by remember{mutableStateOf("")};var secret by remember{mutableStateOf("")};var category by remember{mutableStateOf("Personnel")};var collection by remember{mutableStateOf("Mes éléments")}
    val records= remember{mutableStateListOf<Triple<Long,String,String>>().apply{addAll(initial)}}
