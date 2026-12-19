@@ -190,7 +190,7 @@ class AppStore(context: Context) {
         prefs.edit().putString("notes_v2", array.toString()).apply()
     }
 
-    fun saveCrash(text: String) { prefs.edit().putString("last_crash", text).apply() }
+    fun saveCrash(text: String) { prefs.edit().putString("last_crash", text).commit() }
     fun loadCrash(): String? = prefs.getString("last_crash", null)
     fun clearCrash() { prefs.edit().remove("last_crash").apply() }
 

@@ -82,7 +82,39 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) { }
             previous?.uncaughtException(thread, error)
         }
-        setContent { LeafFrancaisApp(store) }
+        try {
+            setContent { LeafFrancaisApp(store) }
+        } catch (error: Throwable) {
+            // Écran d'erreur en vues Android simples, sans Compose :
+            // si la couche d'interface fautive casse, l'app explique au lieu de se fermer.
+            val detail = "${error.javaClass.simpleName} : ${error.message}\n" +
+                error.stackTrace.take(8).joinToString("\n") { "  at $it" }
+            try { store.saveCrash("LeafFrançais : erreur d'ouverture le ${java.util.Date()}\n$detail") }
+            catch (_: Exception) { }
+            showPlainErrorScreen(detail)
+        }
+    }
+
+    private fun showPlainErrorScreen(detail: String) {
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val messageView = android.widget.TextView(this).apply {
+            text = "LeafFrançais n'a pas pu s'ouvrir.\n\n" +
+                "Tes mots et tes notes sont conservés sur le téléphone : " +
+                "ne désinstalle pas l'application.\n\n" +
+                "Fais une capture d'écran de ce message et envoie-la.\n\n$detail"
+            textSize = 16f
+            setPadding(padding, padding, padding, padding)
+        }
+        val retry = android.widget.Button(this).apply {
+            text = "Réessayer"
+            setOnClickListener { recreate() }
+        }
+        val column = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(retry)
+            addView(messageView)
+        }
+        setContentView(android.widget.ScrollView(this).apply { addView(column) })
     }
 }
 
