@@ -84,7 +84,8 @@ fun quizChoices(words: List<WordEntry>, correct: WordEntry, seed: Long): List<Wo
 }
 
 fun dedupeKey(word: String, definition: String): String =
-    normalize(word) + "||" + normalize(definition)
+    normalize(word).trim('.', ' ', ',', ';', ':') + "||" +
+        normalize(definition).trim('.', ' ', ',', ';', ':')
 
 /** Fusionne les mots personnels sans doublon (même mot + même définition). Renvoie la liste et le nombre ajouté. */
 fun mergeMyWords(existing: List<WordEntry>, incoming: List<WordEntry>): Pair<List<WordEntry>, Int> {
