@@ -5,18 +5,34 @@ Dictionnaire français hors ligne, personnel et concentré : tout le français d
 ## Contenu
 
 - **Dictionnaire intégré** : 763 mots et expressions avec définitions rédigées pour l'application
-  (définitions originales, aucun dictionnaire commercial copié), classés en 18 catégories :
+  (définitions originales, aucun dictionnaire commercial copié), classés en 18 catégories thématiques
+  (22 catégories au total dans l'application avec les formes rangées, voir ci-dessous) :
   traits de caractère, verbes, adjectifs, émotions, nature, corps et santé, métiers, cuisine,
   sport, expressions, homophones, mots rares, arts et culture, société, voyage et lieux,
   noms du quotidien, langue et grammaire, technologie et numérique.
-- **Lexique géant hors ligne** : 142 694 formes françaises (125 653 graphies distinctes,
-  46 947 lemmes), adaptation de Lexique 3.83 (lexique.org, licence CC BY-SA 4.0,
-  voir `LICENCE-LEXIQUE.md`), compressée dans l'APK et chargée paresseusement seulement
-  lors d'une recherche dans le lexique, avec index trié pour une recherche rapide sans
-  ralentir l'ouverture. Le français compte quelques centaines de milliers de mots selon
+- **Toutes les formes rangées dans les catégories** (0.3.1, plus d'écran séparé) :
+  142 694 formes françaises (125 653 graphies distinctes, 46 947 lemmes), adaptation
+  de Lexique 3.83 (lexique.org, licence CC BY-SA 4.0, voir `LICENCE-LEXIQUE.md`),
+  compressées dans l'APK et chargées paresseusement, par pages, seulement quand une
+  catégorie est ouverte, qu'une lettre est choisie ou qu'un mot est cherché, sans
+  ralentir l'ouverture. Chaque forme appartient à exactement une des 22 catégories :
+  la catégorie thématique de son lemme quand il a une fiche avec définition
+  (Traits de caractère 271 entrées, Nature 169, Métiers 169…), sinon sa nature
+  grammaticale (Noms 47 229 formes, Verbes 65 107 entrées, Adjectifs 26 761,
+  Adverbes 1 811, Mots-outils 297, Autres formes 242). Compteurs réels affichés
+  dès l'entrée, sur les catégories et les natures ; la somme des formes rangées
+  vaut exactement 142 694, aucun mot perdu. La recherche globale trouve les fiches
+  avec définitions et les formes ensemble, sans bouton séparé. Le français compte quelques centaines de milliers de mots selon
   ce que l'on compte : pas des centaines de millions, et aucun doublon n'est gonflé.
   Chaque forme donne son lemme, sa catégorie, son genre/nombre, ses syllabes, sa
   fréquence d'usage et, pour les verbes, toutes les formes fléchies attestées.
+  Repère d'échelle réelle : le Wiktionnaire comptait au 1er novembre 2026
+  445 182 lemmes français, 717 316 définitions, 731 822 exemples, 217 780
+  prononciations audio et plus de 2 millions de pages avec formes conjuguées
+  et pluriels. Stratégie LeafFrançais : formes légères embarquées hors ligne,
+  définitions supplémentaires par packs JSON importables (format d'export,
+  sans doublons), compteurs séparés et réels (lemmes / formes / définitions /
+  exemples), jamais gonflés.
 - **Recherche avancée** sans accents (taper « ephemere » trouve « éphémère ») :
   texte, catégorie, nature, lettre, favoris, récents, mes mots, recherche vocale,
   mot du jour, mot aléatoire, catégories colorées.
@@ -34,7 +50,7 @@ Dictionnaire français hors ligne, personnel et concentré : tout le français d
 - **Conjugaisons** de plus de 90 verbes dans la fiche mot (présent, passé composé,
   imparfait, futur, conditionnel et impératif pour les verbes ajoutés ; réguliers générés
   proprement, irréguliers écrits explicitement), plus les formes fléchies attestées du
-  lexique géant pour les autres verbes ; traits de caractère filtrables en positifs/négatifs.
+  formes attestées rangées dans les catégories pour les autres verbes ; traits de caractère filtrables en positifs/négatifs.
 - **Expressions, citations et étymologie** : 40 expressions expliquées avec exemples,
   citations originales écrites pour l'application (aucun auteur inventé), origines de mots
   bien établies.

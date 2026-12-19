@@ -207,4 +207,41 @@ class LogicTest {
         val v1 = "{\"app\":\"LeafFrancais\",\"format\":1,\"myWords\":[],\"notes\":[{\"title\":\"A\",\"content\":\"B\"}],\"favorites\":[],\"wordNotes\":{}}"
         assertNotNull(parseExportJson(v1, 3_000L))
     }
+
+    @Test fun toutesLesFormesSontRangeesDansLesCategories() {
+        // Aucun mot perdu : la somme des formes rangées vaut le total embarqué.
+        assertEquals(LexiqueFrancais.FORMES, LexiqueFrancais.FORM_COUNTS.values.sum())
+        assertEquals(LexiqueFrancais.FORMES, LexiqueFrancais.NATURE_FORM_COUNTS.values.sum())
+        // 22 catégories au total, compteurs réels définitions + formes.
+        assertEquals(22, LexiqueFrancais.totalCategories)
+        val counts = LexiqueFrancais.allCategoryCounts(BUILTIN_WORDS).toMap()
+        assertEquals(22, counts.size)
+        assertEquals(BUILTIN_WORDS.size + LexiqueFrancais.FORMES, counts.values.sum())
+        assertEquals(65_107, counts["Verbes"])
+        assertEquals(47_229, counts["Noms"])
+        assertEquals(26_761, counts["Adjectifs"])
+        assertEquals(271, counts["Traits de caractère"])
+        assertEquals(40, counts["Expressions"])
+        assertTrue("Lexique géant" !in counts)
+    }
+
+    @Test fun rangementParCategorieThematiqueOuNature() {
+        // Lemme déjà défini : la forme rejoint sa catégorie thématique.
+        assertEquals("Traits de caractère", LexiqueFrancais.categoryFor("bienveillance", "NOM"))
+        assertEquals("Nature", LexiqueFrancais.categoryFor("vallée", "NOM"))
+        // Lemme non défini : rangement par nature grammaticale.
+        assertEquals("Noms", LexiqueFrancais.categoryFor("xylophone", "NOM"))
+        assertEquals("Verbes", LexiqueFrancais.categoryFor("zigzaguer", "VER"))
+        assertEquals("Adjectifs", LexiqueFrancais.categoryFor("zébré", "ADJ"))
+        assertEquals("Adverbes", LexiqueFrancais.categoryFor("doucettement", "ADV"))
+        assertEquals("Langue et grammaire", LexiqueFrancais.categoryFor("doucement", "ADV"))
+        assertEquals("Mots-outils", LexiqueFrancais.categoryFor("chez", "PRE"))
+        assertEquals("Autres formes", LexiqueFrancais.categoryFor("miaou", "ONO"))
+        // La fiche d'une forme porte sa catégorie de rangement, pas un écran séparé.
+        val entry = LexiqueFrancais.Entry(
+            "vallées", "vallée", "NOM", "f", "p", "", "val-lées", "", "12.5"
+        ).toWordEntry()
+        assertEquals("Nature", entry.category)
+        assertEquals("vallée", entry.synonyms)
+    }
 }

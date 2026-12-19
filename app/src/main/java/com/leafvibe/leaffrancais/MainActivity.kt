@@ -332,7 +332,7 @@ private fun LeafFrancaisApp(store: AppStore) {
                 Spacer(Modifier.height(12.dp))
                 Text("LeafFrançais", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "${allWords.size} mots avec définitions · lexique géant ${LexiqueGeant.FORMES} formes hors ligne · tes mots restent sur ton téléphone",
+                    "${allWords.size} mots avec définitions · ${LexiqueFrancais.FORMES} formes rangées dans les catégories · tes mots restent sur ton téléphone",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary
                 )
                 if (welcome.isNotBlank()) {
@@ -374,6 +374,7 @@ private fun LeafFrancaisApp(store: AppStore) {
                         compact = compact, gridMode = gridMode, calmMode = calmMode, sortMode = sortMode,
                         showDefinitions = showDefinitions, showDailyWord = showDailyWord,
                         onSpeak = { speak(it) }, onMessage = { message = it },
+                        xp = xp, onNavigate = { screen = it },
                         letter = letter, onLetter = { letter = it },
                         traitFilter = traitFilter, onTraitFilter = { traitFilter = it },
                         onOpen = { openWord(it) }, onToggleFavorite = { toggleFavorite(it) },
@@ -572,6 +573,7 @@ private fun DicoScreen(
     compact: Boolean, gridMode: Boolean, calmMode: Boolean, sortMode: String,
     showDefinitions: Boolean, showDailyWord: Boolean,
     onSpeak: (String) -> Unit, onMessage: (String) -> Unit,
+    xp: Int, onNavigate: (Screen) -> Unit,
     letter: String?, onLetter: (String?) -> Unit,
     traitFilter: String?, onTraitFilter: (String?) -> Unit,
     onOpen: (WordEntry) -> Unit, onToggleFavorite: (WordEntry) -> Unit,
@@ -583,25 +585,78 @@ private fun DicoScreen(
     val selectedIds = remember { mutableStateListOf<String>() }
     var natureFilter by remember { mutableStateOf<String?>(null) }
     val dicoContext = LocalContext.current
-    var lexiqueLoading by remember { mutableStateOf(false) }
-    var lexiqueResults by remember { mutableStateOf<List<WordEntry>?>(null) }
-    var lexiqueQuery by remember { mutableStateOf("") }
+    // Toutes les formes vivent dans les catégories : pas d'écran séparé.
+    // Elles sont chargées paresseusement, par pages, seulement quand une
+    // catégorie, une lettre ou une recherche les demande.
+    var formes by remember { mutableStateOf<List<WordEntry>>(emptyList()) }
+    var formesTotal by remember { mutableIntStateOf(0) }
+    var formesLoading by remember { mutableStateOf(false) }
+    var formesShown by remember { mutableIntStateOf(80) }
+    val formesGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     val voiceSearch = rememberVoiceInput(
         onText = { heard -> onQuery(heard); onMessage("Recherche vocale : « $heard »") },
         onError = { onMessage(it) }
     )
-    fun searchLexiqueGeant() {
+    LaunchedEffect(query, category, letter, natureFilter, traitFilter, filterMode) {
+        formesShown = 80
+    }
+    LaunchedEffect(query, category, letter, natureFilter, traitFilter, filterMode, formesShown) {
+        val wanted = when (filterMode) {
+            FilterMode.TOUS -> category != null || letter != null || query.trim().length >= 2
+            FilterMode.FAVORIS, FilterMode.RECENTS -> true
+            FilterMode.MES_MOTS -> false
+        }
+        if (!wanted) {
+            formes = emptyList(); formesTotal = 0; formesLoading = false
+            return@LaunchedEffect
+        }
+        val generation = formesGeneration.incrementAndGet()
+        formesLoading = true
+        val shown = formesShown
         val q = query.trim()
-        if (q.length < 2) { onMessage("Écris au moins 2 lettres pour chercher dans le lexique géant."); return }
-        lexiqueLoading = true
-        lexiqueQuery = q
+        val cat = category
+        val let = letter
+        val nat = natureFilter
+        val trait = traitFilter
+        val mode = filterMode
+        val favKeys = favorites
+        val histKeys = history
+        val definitionKeys = allWords.map { it.key }.toSet()
         Thread {
-            val ok = LexiqueGeant.ensureLoaded(dicoContext)
-            val found = if (ok) LexiqueGeant.search(q).map { it.toWordEntry() } else emptyList()
+            if (q.isNotEmpty()) Thread.sleep(300) // laisse Pierre finir de taper
+            if (generation != formesGeneration.get()) return@Thread
+            val ok = LexiqueFrancais.ensureLoaded(dicoContext)
+            val (found, total) = if (!ok) emptyList<WordEntry>() to 0 else when (mode) {
+                FilterMode.FAVORIS -> {
+                    val entries = favKeys.filter { it !in definitionKeys }
+                        .flatMap { LexiqueFrancais.exactForms(it) }
+                        .filter { cat == null || it.category == cat }
+                        .map { it.toWordEntry() }
+                    entries.take(shown) to entries.size
+                }
+                FilterMode.RECENTS -> {
+                    val entries = histKeys.filter { it !in definitionKeys }
+                        .flatMap { LexiqueFrancais.exactForms(it) }
+                        .filter { cat == null || it.category == cat }
+                        .map { it.toWordEntry() }
+                    entries.take(shown) to entries.size
+                }
+                else -> {
+                    val (page, count) = LexiqueFrancais.browse(
+                        category = cat, query = q, letter = let, nature = nat,
+                        offset = 0, limit = shown
+                    ) { entry ->
+                        trait == null || traitTone(entry.toWordEntry()) == trait
+                    }
+                    page.map { it.toWordEntry() } to count
+                }
+            }
             Handler(Looper.getMainLooper()).post {
-                lexiqueLoading = false
-                if (ok) lexiqueResults = found
-                else onMessage("Lexique géant illisible dans cette APK : signale-le, tes mots ne risquent rien.")
+                if (generation == formesGeneration.get()) {
+                    formesLoading = false
+                    if (ok) { formes = found; formesTotal = total }
+                    else onMessage("Les formes des catégories sont illisibles dans cette APK : signale-le, tes mots ne risquent rien.")
+                }
             }
         }.start()
     }
@@ -629,15 +684,81 @@ private fun DicoScreen(
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = category == null, onClick = { onCategory(null); onTraitFilter(null) },
                 label = { Text("Toutes catégories") })
-            categoriesWithCounts(allWords).forEach { (name, _) ->
+            LexiqueFrancais.allCategoryCounts(allWords).forEach { (name, count) ->
                 FilterChip(
                     selected = category == name,
                     onClick = { onCategory(if (category == name) null else name); onTraitFilter(null) },
-                    label = { Text(name) }
+                    label = { Text("$name ($count)") }
                 )
             }
         }
         Spacer(Modifier.height(8.dp))
+        if (query.isBlank() && category == null && filterMode == FilterMode.TOUS) {
+            // Aperçu dès l'entrée : tout LeafFrançais visible d'un coup d'œil, sans rien charger de lourd.
+            Row(Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Card(Modifier.width(210.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Tout le français, rangé dans les catégories", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("${allWords.size} mots avec définitions · ${LexiqueFrancais.FORMES} formes · " +
+                            "${LexiqueFrancais.totalCategories} catégories · ${EXPRESSIONS.size} expressions. " +
+                            "Touche une catégorie ci-dessus pour tout voir.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.width(180.dp).clickable { onNavigate(Screen.JEUX) }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Défi du jour · Jeux", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("Niveau ${levelForXp(xp)} · $xp XP · pendu, anagrammes, mot caché, dictée",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.width(170.dp).clickable { onFilterMode(FilterMode.FAVORIS) }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Mes favoris", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("${favorites.size} mot(s) gardé(s) avec l'étoile",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.width(170.dp).clickable { onFilterMode(FilterMode.MES_MOTS) }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Mes mots", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("${myWords.size} mot(s) personnel(s), conservés sur ton téléphone",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.width(180.dp).clickable { onNavigate(Screen.CATEGORIES) }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Expressions et citations", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("${EXPRESSIONS.size} expressions expliquées, citations, étymologie",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.width(170.dp).clickable { onNavigate(Screen.REVISION) }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Révision", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("Cartes mémoire, quiz, boîtes de révision",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Card(Modifier.width(170.dp).clickable { onNavigate(Screen.NOTES) }) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Mes notes", style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold)
+                        Text("Règles, phrases aimées, étiquettes, épingles",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         if (query.isBlank() && category == null && filterMode == FilterMode.TOUS && wordOfDay != null && !calmMode && showDailyWord) {
             Card(
                 Modifier.fillMaxWidth().clickable { onOpen(wordOfDay) },
@@ -703,19 +824,11 @@ private fun DicoScreen(
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = natureFilter == null, onClick = { natureFilter = null },
                 label = { Text("Toutes natures") })
-            naturesWithCounts(allWords).take(8).forEach { (nature, count) ->
+            LexiqueFrancais.allNatureCounts(allWords).take(8).forEach { (nature, count) ->
                 FilterChip(selected = natureFilter == nature,
                     onClick = { natureFilter = if (natureFilter == nature) null else nature },
                     label = { Text("$nature ($count)") })
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        OutlinedButton(
-            onClick = { searchLexiqueGeant() }, enabled = !lexiqueLoading,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (lexiqueLoading) "Chargement du lexique géant…"
-                else "Chercher « ${query.ifBlank { "…" }} » dans le lexique géant (${LexiqueGeant.FORMES} formes)")
         }
         Spacer(Modifier.height(8.dp))
         if (selectionMode) {
@@ -734,10 +847,13 @@ private fun DicoScreen(
         }
         Text(
             when {
-                results.isEmpty() && filterMode == FilterMode.FAVORIS -> "Aucun favori pour l'instant : touche l'étoile d'un mot pour le garder ici."
-                results.isEmpty() && filterMode == FilterMode.RECENTS -> "Aucun mot consulté pour l'instant."
+                formesLoading -> "Chargement des formes de la catégorie…"
+                results.isEmpty() && formesTotal == 0 && filterMode == FilterMode.FAVORIS -> "Aucun favori pour l'instant : touche l'étoile d'un mot pour le garder ici."
+                results.isEmpty() && formesTotal == 0 && filterMode == FilterMode.RECENTS -> "Aucun mot consulté pour l'instant."
                 results.isEmpty() && filterMode == FilterMode.MES_MOTS -> "Tu n'as pas encore ajouté de mot personnel. Touche « + Mot »."
-                results.isEmpty() -> "Aucun mot trouvé avec ces filtres."
+                results.isEmpty() && formesTotal == 0 -> "Aucun mot trouvé avec ces filtres."
+                formesTotal > 0 -> "${results.size} fiche(s) avec définition · $formesTotal forme(s) rangée(s) " +
+                    "dans les catégories (${formes.size} affichée(s)) · appui long : actions rapides"
                 else -> "${results.size} mot(s) · appui long sur un mot : actions rapides"
             },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -758,6 +874,19 @@ private fun DicoScreen(
                             if (word.id in selectedIds) selectedIds.remove(word.id) else selectedIds.add(word.id)
                         })
                 }
+                gridItems(formes, key = { it.id }) { word ->
+                    WordCard(word, word.key in favorites, compact, calmMode, showDefinitions,
+                        false, false,
+                        onOpen = { onOpen(word) }, onToggleFavorite = { onToggleFavorite(word) },
+                        onToggleSelect = { })
+                }
+                if (formes.size < formesTotal) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        OutlinedButton(onClick = { formesShown += 80 }, Modifier.fillMaxWidth()) {
+                            Text("Afficher plus de formes (${formes.size} sur $formesTotal)")
+                        }
+                    }
+                }
             }
         } else {
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
@@ -769,44 +898,31 @@ private fun DicoScreen(
                             if (word.id in selectedIds) selectedIds.remove(word.id) else selectedIds.add(word.id)
                         })
                 }
+                if (formes.isNotEmpty()) {
+                    item {
+                        Text("Formes de la catégorie, par ordre alphabétique",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.secondary)
+                    }
+                }
+                items(formes, key = { it.id }) { word ->
+                    WordCard(word, word.key in favorites, compact, calmMode, showDefinitions,
+                        false, false,
+                        onOpen = { onOpen(word) }, onToggleFavorite = { onToggleFavorite(word) },
+                        onToggleSelect = { })
+                }
+                if (formes.size < formesTotal) {
+                    item {
+                        OutlinedButton(onClick = { formesShown += 80 }, Modifier.fillMaxWidth()) {
+                            Text("Afficher plus de formes (${formes.size} sur $formesTotal)")
+                        }
+                    }
+                }
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
-    lexiqueResults?.let { found ->
-        AlertDialog(
-            onDismissRequest = { lexiqueResults = null },
-            title = { Text("Lexique géant : « $lexiqueQuery »", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text(
-                        if (found.isEmpty()) "Aucune forme trouvée pour « $lexiqueQuery » dans les ${LexiqueGeant.FORMES} formes."
-                        else "${found.size} forme(s) affichée(s) sur ${LexiqueGeant.FORMES} formes " +
-                            "(${LexiqueGeant.GRAPHIES} graphies, ${LexiqueGeant.LEMMES} lemmes). " +
-                            "Touche une forme pour sa fiche.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    LazyColumn(Modifier.height(420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(found, key = { it.id }) { entry ->
-                            Card(Modifier.fillMaxWidth().clickable {
-                                lexiqueResults = null; onOpen(entry)
-                            }) {
-                                Column(Modifier.padding(10.dp)) {
-                                    Text(entry.word, style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold)
-                                    Text(entry.nature + if (entry.synonyms.isNotBlank())
-                                        " · forme de « ${entry.synonyms} »" else " · lemme",
-                                        style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { Button(onClick = { lexiqueResults = null }) { Text("Fermer") } }
-        )
-    }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -873,7 +989,8 @@ private fun WordCard(
 
 @Composable
 private fun CategoriesScreen(allWords: List<WordEntry>, onChoose: (String) -> Unit) {
-    val categories = categoriesWithCounts(allWords)
+    val categories = LexiqueFrancais.allCategoryCounts(allWords)
+    val definitionCounts = categoriesWithCounts(allWords).toMap()
     var section by remember { mutableStateOf("categories") }
     var exprQuery by remember { mutableStateOf("") }
     val expressions = EXPRESSIONS.filter {
@@ -883,20 +1000,22 @@ private fun CategoriesScreen(allWords: List<WordEntry>, onChoose: (String) -> Un
     }
     Column(Modifier.fillMaxSize()) {
         Text("Catégories de mots", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Touche une catégorie pour voir ses mots.", style = MaterialTheme.typography.bodySmall)
+        Text("Touche une catégorie pour voir toutes ses fiches et ses formes.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Column(Modifier.padding(14.dp)) {
-                Text("Lexique géant hors ligne", style = MaterialTheme.typography.titleMedium,
+                Text("Tout est rangé dans les catégories", style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold)
                 Text(
-                    "${LexiqueGeant.FORMES} formes françaises embarquées (${LexiqueGeant.GRAPHIES} graphies " +
-                        "distinctes, ${LexiqueGeant.LEMMES} lemmes), cherchables depuis le Dictionnaire. " +
-                        "Le français compte quelques centaines de milliers de mots selon ce que l'on compte " +
-                        "(lemmes, formes conjuguées et accordées, noms propres…) : pas des centaines de " +
-                        "millions, et aucun doublon n'est gonflé ici. Source : Lexique 3.83 " +
-                        "(lexique.org, licence CC BY-SA 4.0), chargé seulement quand tu cherches dedans " +
-                        "pour garder l'ouverture rapide.",
+                    "Pas d'écran séparé : les ${LexiqueFrancais.FORMES} formes françaises " +
+                        "(${LexiqueFrancais.GRAPHIES} graphies distinctes, ${LexiqueFrancais.LEMMES} lemmes) " +
+                        "sont rangées dans les ${LexiqueFrancais.totalCategories} catégories ci-dessous, " +
+                        "avec les ${allWords.size} fiches qui ont une définition rédigée. " +
+                        "Une forme rejoint la catégorie de son mot de base quand il est défini, " +
+                        "sinon Noms, Verbes, Adjectifs, Adverbes, Mots-outils ou Autres formes. " +
+                        "Touche une catégorie pour parcourir toutes ses formes, par pages. " +
+                        "Source des formes : Lexique 3.83 (lexique.org, licence CC BY-SA 4.0), " +
+                        "chargées seulement quand tu ouvres une catégorie, pour garder l'ouverture rapide.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -978,7 +1097,10 @@ private fun CategoriesScreen(allWords: List<WordEntry>, onChoose: (String) -> Un
                                 Box(Modifier.size(16.dp).clip(CircleShape).background(categoryColor(name)))
                                 Spacer(Modifier.height(8.dp))
                                 Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text("$count mot(s)", style = MaterialTheme.typography.bodySmall)
+                                Text("$count entrée(s)", style = MaterialTheme.typography.bodySmall)
+                                Text("${definitionCounts[name] ?: 0} avec définition · " +
+                                    "${LexiqueFrancais.FORM_COUNTS[name] ?: 0} forme(s)",
+                                    style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -1380,18 +1502,26 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onImport, Modifier.fillMaxWidth()) {
-            Text("Importer un export LeafFrançais (sans doublons)")
+            Text("Importer un export ou un pack de définitions (sans doublons)")
         }
+        Text("Un pack de définitions est un fichier JSON au format d'export LeafFrançais : " +
+            "ses mots rejoignent « Mes mots » avec leurs définitions, sans écraser les tiens. " +
+            "C'est la voie prévue pour ajouter des dizaines de milliers de définitions " +
+            "(par exemple issues du Wiktionnaire, licence CC BY-SA) sans alourdir l'APK de base.",
+            style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(16.dp))
         Text("À propos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "LeafFrançais 0.3.0. Sauvegarde automatique : chaque mot, note, favori et réglage est " +
+            "LeafFrançais 0.3.1. Sauvegarde automatique : chaque mot, note, favori et réglage est " +
                 "enregistré immédiatement sur le téléphone. Dictionnaire hors ligne : définitions et exemples rédigés " +
                 "spécialement pour l'application, aucun dictionnaire commercial copié. " +
-                "Lexique géant : ${LexiqueGeant.FORMES} formes (${LexiqueGeant.GRAPHIES} graphies, " +
-                "${LexiqueGeant.LEMMES} lemmes), adaptation de Lexique 3.83 (lexique.org, CC BY-SA 4.0), " +
-                "chargée seulement quand tu cherches dedans. Le français compte quelques centaines de " +
-                "milliers de mots, pas des centaines de millions. " +
+                "Toutes les formes sont rangées dans les catégories, sans écran séparé : " +
+                "${LexiqueFrancais.FORMES} formes (${LexiqueFrancais.GRAPHIES} graphies, " +
+                "${LexiqueFrancais.LEMMES} lemmes) dans ${LexiqueFrancais.totalCategories} catégories, " +
+                "adaptation de Lexique 3.83 (lexique.org, CC BY-SA 4.0), " +
+                "chargées seulement quand tu ouvres une catégorie ou cherches un mot. Le français compte quelques centaines de " +
+                "milliers de mots, pas des centaines de millions (Wiktionnaire, 1er novembre 2026 : " +
+                "445 182 lemmes français, 717 316 définitions, 731 822 exemples). " +
                 "Tes anciens mots sont relus dans leur format d'origine et conservés sans perte.",
             style = MaterialTheme.typography.bodyMedium
         )
@@ -1497,19 +1627,19 @@ private fun WordDialog(
                         Text("Impératif : ${conj.imperatif}", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                if (word.nature.startsWith("verbe") || word.category == "Lexique géant") {
+                if (word.nature.startsWith("verbe")) {
                     Spacer(Modifier.height(12.dp))
-                    val lemma = if (word.category == "Lexique géant" && word.synonyms.isNotBlank())
+                    val lemma = if (word.id.startsWith("lexique-") && word.synonyms.isNotBlank())
                         word.synonyms else word.word
                     OutlinedButton(
                         enabled = !lexiqueFormsLoading,
                         onClick = {
                             lexiqueFormsLoading = true
                             Thread {
-                                val ok = LexiqueGeant.ensureLoaded(dialogContext)
-                                val forms = if (ok) LexiqueGeant.formsForLemma(lemma) else emptyList()
+                                val ok = LexiqueFrancais.ensureLoaded(dialogContext)
+                                val forms = if (ok) LexiqueFrancais.formsForLemma(lemma) else emptyList()
                                 val grouped = forms.groupBy {
-                                    LexiqueGeant.decodeInfover(it.infover).ifBlank { "autre forme" }
+                                    LexiqueFrancais.decodeInfover(it.infover).ifBlank { "autre forme" }
                                 }.entries.take(40).map { (label, entries) ->
                                     "$label : " + entries.map { it.ortho }.distinct().joinToString(", ")
                                 }
@@ -1521,7 +1651,7 @@ private fun WordDialog(
                         }
                     ) {
                         Text(if (lexiqueFormsLoading) "Chargement des formes…"
-                            else "Formes fléchies du lexique géant")
+                            else "Toutes les formes de ce verbe")
                     }
                     lexiqueForms?.let { forms ->
                         Spacer(Modifier.height(8.dp))
