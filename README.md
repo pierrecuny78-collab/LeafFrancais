@@ -18,7 +18,17 @@ Dictionnaire français hors ligne, personnel et concentré : tout le français d
   AndroidKeyStore) sont relus dans leur format exact et migrés sans perte ; l'ancien
   enregistrement est conservé intact comme sauvegarde et n'est jamais effacé par l'application.
 - **Notes de langue** libres, recherchables.
-- **Révision** : cartes mémoire et quiz à choix multiples, avec score de session.
+- **Révision** : cartes mémoire, quiz à choix multiples, révision espacée simple
+  (boîtes de Leitner 1 à 5 persistées), score et statistiques de session.
+- **Conjugaisons de base** des verbes les plus fréquents (présent, passé composé,
+  imparfait, futur) dans la fiche mot ; traits de caractère filtrables en positifs/négatifs ;
+  mots liés cliquables depuis les synonymes et contraires.
+- **Interface** : catégories en haut à toucher, filtres par lettre, mot aléatoire,
+  liste ou grille dense, densité confortable/compacte, taille de texte réglable,
+  animations ou mode calme, tri alphabétique/par catégorie/par longueur,
+  appui long avec actions rapides, sélection multiple dans « Mes mots »,
+  corbeille avec restauration et annulation après suppression, message d'accueil
+  personnalisable, journal de plantage lisible dans les réglages.
 - **Favoris et historique** des mots consultés.
 - **Export / import JSON** de ses mots, notes, favoris et notes par mot, sans doublons.
 - **Couleurs propres à LeafFrançais** : palette signature « Tricolore douce » et autres palettes,

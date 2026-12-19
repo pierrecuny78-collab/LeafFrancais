@@ -102,6 +102,22 @@ class LogicTest {
         assertEquals("À retenir pour un poème", parsed.wordNotes["ephemere"])
     }
 
+    @Test fun traitTonesAreClassified() {
+        val positive = BUILTIN_WORDS.first { it.word == "bienveillance" }
+        val negative = BUILTIN_WORDS.first { it.word == "jaloux" }
+        assertEquals("positif", traitTone(positive))
+        assertEquals("negatif", traitTone(negative))
+    }
+
+    @Test fun commonVerbsHaveConjugations() {
+        assertTrue(conjugationCount() >= 20)
+        val apprendre = BUILTIN_WORDS.first { it.word == "apprendre" }
+        val conj = conjugationFor(apprendre)
+        assertNotNull(conj)
+        assertTrue(conj!!.present.contains("j'apprends"))
+        assertTrue(conj.futur.contains("j'apprendrai"))
+    }
+
     @Test fun parseExportRejectsForeignJson() {
         assertNull(parseExportJson("{\"autre\": true}", 0L))
         assertNull(parseExportJson("pas du json", 0L))

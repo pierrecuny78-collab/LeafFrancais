@@ -186,3 +186,23 @@ fun parseExportJson(text: String, idSeed: Long): ExportData? = try {
     if (words.isEmpty() && notes.isEmpty() && favorites.isEmpty() && wordNotes.isEmpty()) null
     else ExportData(words, notes, favorites, wordNotes)
 } catch (_: Exception) { null }
+
+/** Traits de caractère plutôt positifs / plutôt négatifs, pour filtrer la catégorie. */
+val POSITIVE_TRAITS = setOf(
+    "bienveillance", "perseverance", "tenacite", "resilience", "serein", "honnete", "genereux",
+    "patient", "courageux", "prudent", "curieux", "modeste", "fidele", "doux", "ponctuel",
+    "ordonne", "sensible", "optimiste", "loyal", "sincere", "travailleur", "creatif",
+    "rigoureux", "soigneux", "meticuleux", "joyeux", "independant", "autonome", "responsable",
+    "fiable", "ambitieux", "determine", "audacieux"
+)
+val NEGATIVE_TRAITS = setOf(
+    "jaloux", "orgueilleux", "distrait", "pessimiste", "hypocrite", "paresseux", "negligent",
+    "morose", "hesitant", "strict", "timide", "bavard", "taciturne"
+)
+
+/** "positif", "negatif" ou null si le mot n'est pas un trait classé. */
+fun traitTone(word: WordEntry): String? = when (word.key) {
+    in POSITIVE_TRAITS -> "positif"
+    in NEGATIVE_TRAITS -> "negatif"
+    else -> null
+}

@@ -193,4 +193,70 @@ class AppStore(context: Context) {
     fun saveCrash(text: String) { prefs.edit().putString("last_crash", text).apply() }
     fun loadCrash(): String? = prefs.getString("last_crash", null)
     fun clearCrash() { prefs.edit().remove("last_crash").apply() }
+
+    // --- Corbeille : les suppressions sont récupérables, rien n'est perdu d'un toucher. ---
+    fun loadTrashWords(): MutableList<WordEntry> =
+        parseV2(prefs.getString("trash_words_v2", "[]") ?: "[]").toMutableList()
+
+    fun saveTrashWords(words: List<WordEntry>) {
+        val array = JSONArray()
+        words.forEach { w ->
+            array.put(JSONObject()
+                .put("id", w.id).put("name", w.word).put("secret", encrypt(w.definition))
+                .put("nature", w.nature).put("category", w.category)
+                .put("example", w.example).put("synonyms", w.synonyms)
+                .put("antonyms", w.antonyms).put("collection", w.collection))
+        }
+        prefs.edit().putString("trash_words_v2", array.toString()).apply()
+    }
+
+    fun loadTrashNotes(): MutableList<NoteEntry> {
+        val array = try { JSONArray(prefs.getString("trash_notes_v2", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+        val result = mutableListOf<NoteEntry>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val content = try { decrypt(o.optString("secret")) } catch (_: Exception) { "" }
+            result.add(NoteEntry(o.optLong("id", i.toLong()), o.optString("title"), content,
+                o.optString("category", "Langue"), o.optLong("updated", 0L)))
+        }
+        return result
+    }
+
+    fun saveTrashNotes(notes: List<NoteEntry>) {
+        val array = JSONArray()
+        notes.forEach { n ->
+            array.put(JSONObject().put("id", n.id).put("title", n.title)
+                .put("secret", encrypt(n.content)).put("category", n.category)
+                .put("updated", n.updated))
+        }
+        prefs.edit().putString("trash_notes_v2", array.toString()).apply()
+    }
+
+    // --- Révision espacée simple (boîtes de Leitner 1 à 5) ---
+    fun loadReviewBoxes(): MutableMap<String, Int> {
+        val obj = try { JSONObject(prefs.getString("review_boxes_v2", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val result = mutableMapOf<String, Int>()
+        obj.keys().forEach { k -> result[k] = obj.optInt(k, 1).coerceIn(1, 5) }
+        return result
+    }
+
+    fun saveReviewBoxes(boxes: Map<String, Int>) {
+        val obj = JSONObject()
+        boxes.forEach { (k, v) -> obj.put(k, v.coerceIn(1, 5)) }
+        prefs.edit().putString("review_boxes_v2", obj.toString()).apply()
+    }
+
+    // --- Réglages d'interface propres à LeafFrançais ---
+    fun uiString(key: String, default: String): String = prefs.getString("ui_$key", default) ?: default
+    fun uiBoolean(key: String, default: Boolean): Boolean = prefs.getBoolean("ui_$key", default)
+    fun uiInt(key: String, default: Int): Int = prefs.getInt("ui_$key", default)
+    fun saveUi(key: String, value: String) { prefs.edit().putString("ui_$key", value).apply() }
+    fun saveUi(key: String, value: Boolean) { prefs.edit().putBoolean("ui_$key", value).apply() }
+    fun saveUi(key: String, value: Int) { prefs.edit().putInt("ui_$key", value).apply() }
+
+    // --- Statistiques simples ---
+    fun addStat(key: String, delta: Int = 1) {
+        prefs.edit().putInt("stat_$key", prefs.getInt("stat_$key", 0) + delta).apply()
+    }
+    fun stat(key: String): Int = prefs.getInt("stat_$key", 0)
 }
