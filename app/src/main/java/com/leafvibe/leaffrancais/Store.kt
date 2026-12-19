@@ -174,7 +174,8 @@ class AppStore(context: Context) {
             result.add(NoteEntry(
                 id = o.optLong("id", i.toLong()), title = o.optString("title"),
                 content = content, category = o.optString("category", "Langue").ifBlank { "Langue" },
-                updated = o.optLong("updated", 0L)
+                updated = o.optLong("updated", 0L),
+                pinned = o.optBoolean("pinned", false), tags = o.optString("tags")
             ))
         }
         return result
@@ -185,7 +186,7 @@ class AppStore(context: Context) {
         notes.forEach { n ->
             array.put(JSONObject().put("id", n.id).put("title", n.title)
                 .put("secret", encrypt(n.content)).put("category", n.category)
-                .put("updated", n.updated))
+                .put("updated", n.updated).put("pinned", n.pinned).put("tags", n.tags))
         }
         prefs.edit().putString("notes_v2", array.toString()).apply()
     }
@@ -217,7 +218,8 @@ class AppStore(context: Context) {
             val o = array.optJSONObject(i) ?: continue
             val content = try { decrypt(o.optString("secret")) } catch (_: Exception) { "" }
             result.add(NoteEntry(o.optLong("id", i.toLong()), o.optString("title"), content,
-                o.optString("category", "Langue"), o.optLong("updated", 0L)))
+                o.optString("category", "Langue"), o.optLong("updated", 0L),
+                o.optBoolean("pinned", false), o.optString("tags")))
         }
         return result
     }
@@ -227,7 +229,7 @@ class AppStore(context: Context) {
         notes.forEach { n ->
             array.put(JSONObject().put("id", n.id).put("title", n.title)
                 .put("secret", encrypt(n.content)).put("category", n.category)
-                .put("updated", n.updated))
+                .put("updated", n.updated).put("pinned", n.pinned).put("tags", n.tags))
         }
         prefs.edit().putString("trash_notes_v2", array.toString()).apply()
     }
@@ -259,4 +261,7 @@ class AppStore(context: Context) {
         prefs.edit().putInt("stat_$key", prefs.getInt("stat_$key", 0) + delta).apply()
     }
     fun stat(key: String): Int = prefs.getInt("stat_$key", 0)
+    fun setStatAtLeast(key: String, value: Int) {
+        if (value > stat(key)) prefs.edit().putInt("stat_$key", value).apply()
+    }
 }

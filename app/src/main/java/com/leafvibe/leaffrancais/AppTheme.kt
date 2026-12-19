@@ -115,7 +115,10 @@ fun categoryColor(category: String): Color {
         "Arts et culture" to Color(0xFFB45309),
         "Société" to Color(0xFF2B5EA7),
         "Voyage et lieux" to Color(0xFF0891B2),
-        "Mes mots" to Color(0xFF3FA45B)
+        "Mes mots" to Color(0xFF3FA45B),
+        "Langue et grammaire" to Color(0xFF0E7490),
+        "Technologie et numérique" to Color(0xFF2563EB),
+        "Lexique géant" to Color(0xFF7DD3FC)
     )
     known[category]?.let { return it }
     val swatches = AppPalettes.swatches

@@ -122,4 +122,89 @@ class LogicTest {
         assertNull(parseExportJson("{\"autre\": true}", 0L))
         assertNull(parseExportJson("pas du json", 0L))
     }
+
+    @Test fun dictionary030IsBiggerAndUnique() {
+        assertTrue("au moins 750 mots avec définitions, trouvé ${BUILTIN_WORDS.size}", BUILTIN_WORDS.size >= 750)
+        val keys = BUILTIN_WORDS.map { it.key }
+        // Quelques homographes historiques peuvent partager une clé, mais pas de doublon massif.
+        assertTrue(keys.distinct().size >= BUILTIN_WORDS.size - 3)
+        listOf("être", "avoir", "grammaire", "étymologie", "application", "bogue", "doucement")
+            .forEach { word -> assertTrue("mot 0.3.0 manquant : $word",
+                BUILTIN_WORDS.any { normalize(it.word) == normalize(word) }) }
+        val categories = categoriesWithCounts(BUILTIN_WORDS).map { it.first }
+        assertTrue("Langue et grammaire" in categories)
+        assertTrue("Technologie et numérique" in categories)
+    }
+
+    @Test fun conjugationsExtendedBeyond25() {
+        assertTrue("au moins 90 verbes conjugués, trouvé ${conjugationCount()}", conjugationCount() >= 90)
+        val ouvrir = BUILTIN_WORDS.first { it.word == "ouvrir" }
+        assertTrue(conjugationFor(ouvrir)!!.present.contains("j'ouvre"))
+        assertTrue(conjugationFor(ouvrir)!!.conditionnel.contains("j'ouvrirais"))
+        val arriver = BUILTIN_WORDS.first { it.word == "arriver" }
+        assertTrue(conjugationFor(arriver)!!.passeCompose.contains("je suis arrivé"))
+        val finir = BUILTIN_WORDS.first { it.word == "finir" }
+        assertTrue(conjugationFor(finir)!!.present.contains("nous finissons"))
+        val attendre = BUILTIN_WORDS.first { it.word == "attendre" }
+        assertTrue(conjugationFor(attendre)!!.present.contains("j'attends"))
+        val changer = BUILTIN_WORDS.first { it.word == "changer" }
+        assertTrue(conjugationFor(changer)!!.present.contains("nous changeons"))
+    }
+
+    @Test fun expressionsCitationsEtymologiesPresent() {
+        assertTrue(EXPRESSIONS.size >= 35)
+        assertTrue(EXPRESSIONS.all { it.text.isNotBlank() && it.meaning.isNotBlank() && it.example.isNotBlank() })
+        assertTrue(CITATIONS_LEAF.size >= 15)
+        assertTrue(ETYMOLOGIES.size >= 15)
+        val telephone = WordEntry("x", "téléphone", "nom masculin", "Noms du quotidien", "Appareil.")
+        assertNotNull(etymologyFor(telephone))
+        assertTrue(etymologyFor(telephone)!!.origin.contains("grec"))
+    }
+
+    @Test fun gamesLogicWorks() {
+        assertEquals("B _ _ _ _ _ _ _ _ _ _ _ _", hangmanMask("bienveillance", setOf('b')))
+        assertTrue(hangmanWon("chat", setOf('c', 'h', 'a', 't')))
+        assertEquals(2, hangmanErrors("chat", setOf('c', 'x', 'z')))
+        val anagram = anagramOf("maison", 42L)
+        assertEquals(gameLetters("maison").toList().sorted(), anagram.lowercase().toList().sorted())
+        assertTrue(hiddenMask("maison").startsWith("M"))
+        assertTrue(isCorrectGuess("Éphémère", "ephemere"))
+        assertNotNull(pickGameWord(BUILTIN_WORDS, 7L))
+    }
+
+    @Test fun dailyChallengeStableAndProgression() {
+        val a = dailyChallenge(BUILTIN_WORDS, 20_000L)
+        val b = dailyChallenge(BUILTIN_WORDS, 20_000L)
+        assertNotNull(a); assertEquals(a, b)
+        assertEquals(1, levelForXp(0))
+        assertTrue(levelForXp(500) > levelForXp(100))
+        val badges = badgesFor(xp = 600, favorites = 12, myWords = 3, notes = 6,
+            quizScore = 25, gamesWon = 11, dailyDone = 8, cardsKnown = 55)
+        assertTrue(badges.count { it.earned } >= 7)
+    }
+
+    @Test fun advancedSearchFilters() {
+        val verbs = advancedSearch(BUILTIN_WORDS, "", null, "verbe", null, false, emptySet())
+        assertTrue(verbs.isNotEmpty() && verbs.all { it.nature.startsWith("verbe") })
+        val favs = advancedSearch(BUILTIN_WORDS, "", null, null, "b", true, setOf("bienveillance"))
+        assertEquals(listOf("bienveillance"), favs.map { it.word })
+    }
+
+    @Test fun exportV2KeepsPinnedTagsXpAndBoxes() {
+        val data = ExportData(
+            myWords = emptyList(),
+            notes = listOf(NoteEntry(9L, "Règle", "Contenu", "Langue", 5L, pinned = true, tags = "accord, verbe")),
+            favorites = emptySet(), wordNotes = emptyMap(), xp = 320,
+            reviewBoxes = mapOf("bienveillance" to 4)
+        )
+        val parsed = parseExportJson(buildExportJson(data), 2_000L)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.notes.first().pinned)
+        assertEquals("accord, verbe", parsed.notes.first().tags)
+        assertEquals(320, parsed.xp)
+        assertEquals(4, parsed.reviewBoxes["bienveillance"])
+        // Ancien format v1 toujours lisible.
+        val v1 = "{\"app\":\"LeafFrancais\",\"format\":1,\"myWords\":[],\"notes\":[{\"title\":\"A\",\"content\":\"B\"}],\"favorites\":[],\"wordNotes\":{}}"
+        assertNotNull(parseExportJson(v1, 3_000L))
+    }
 }

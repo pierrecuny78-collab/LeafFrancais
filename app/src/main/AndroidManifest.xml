@@ -1,4 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Visibilite des services vocaux du telephone (synthese et reconnaissance), sans permission micro :
+         la reconnaissance passe par l'ecran systeme, aucun enregistrement par l'application. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
     <application
         android:label="LeafFrançais"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"

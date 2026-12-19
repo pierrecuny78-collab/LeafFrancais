@@ -638,7 +638,7 @@ phare|nom masculin|Voyage et lieux|Tour lumineuse au bord de la mer qui guide le
 
 /** Tous les mots du dictionnaire intégré, prêts à afficher. */
 val BUILTIN_WORDS: List<WordEntry> by lazy {
-    val parts = listOf(RAW, RAW2, RAW3, RAW4, RAW5, RAW6, RAW7)
+    val parts = listOf(RAW, RAW2, RAW3, RAW4, RAW5, RAW6, RAW7, RAW_EXTRA_030)
     val result = mutableListOf<WordEntry>()
     var index = 0
     for (part in parts) {

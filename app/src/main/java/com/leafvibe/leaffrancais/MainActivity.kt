@@ -1,7 +1,15 @@
 package com.leafvibe.leaffrancais
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -26,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +56,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -118,9 +129,73 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+/**
+ * Synthèse vocale Android (prononciation et dictée), en français si disponible.
+ * Tout échec est silencieux et signalé à l'appelant : jamais de fermeture.
+ */
+private class Speaker(context: Context) {
+    @Volatile private var ready = false
+    private var tts: TextToSpeech? = null
+    init {
+        try {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    try {
+                        val result = tts?.setLanguage(Locale.FRENCH)
+                        ready = result != TextToSpeech.LANG_MISSING_DATA &&
+                            result != TextToSpeech.LANG_NOT_SUPPORTED
+                    } catch (_: Exception) { ready = false }
+                }
+            }
+        } catch (_: Exception) { tts = null }
+    }
+    fun speak(text: String, rate: Float): Boolean {
+        val engine = tts ?: return false
+        if (!ready) return false
+        return try {
+            engine.setSpeechRate(rate)
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "leaffrancais") == TextToSpeech.SUCCESS
+        } catch (_: Exception) { false }
+    }
+    fun shutdown() {
+        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) { }
+        tts = null; ready = false
+    }
+}
+
+/** Lance la reconnaissance vocale du téléphone ; renvoie le texte reconnu ou signale l'échec. */
+@Composable
+private fun rememberVoiceInput(onText: (String) -> Unit, onError: (String) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val heard = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (heard.isNotBlank()) onText(heard)
+            else onError("Je n'ai rien entendu de clair, réessaie près du micro.")
+        }
+    }
+    return {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Parle en français")
+            }
+            launcher.launch(intent)
+        } catch (_: Exception) {
+            onError("Reconnaissance vocale indisponible sur ce téléphone.")
+        }
+    }
+}
+
 private enum class Screen(val label: String, val symbol: String) {
     DICO("Dictionnaire", "Aa"), CATEGORIES("Catégories", "▦"),
-    REVISION("Révision", "↻"), NOTES("Notes", "✎"), REGLAGES("Réglages", "⚙")
+    REVISION("Révision", "↻"), JEUX("Jeux", "★"), NOTES("Notes", "✎"), REGLAGES("Réglages", "⚙")
 }
 
 private enum class FilterMode(val label: String) {
@@ -161,6 +236,22 @@ private fun LeafFrancaisApp(store: AppStore) {
     var sortMode by remember { mutableStateOf(store.uiString("sort", "alpha")) }
     var letter by remember { mutableStateOf<String?>(null) }
     var traitFilter by remember { mutableStateOf<String?>(null) }
+    var showDefinitions by remember { mutableStateOf(store.uiBoolean("showdefs", true)) }
+    var showDailyWord by remember { mutableStateOf(store.uiBoolean("dailyword", true)) }
+    var speechRateIdx by remember { mutableIntStateOf(store.uiInt("speechrate", 1)) }
+    var xp by remember { mutableIntStateOf(store.stat("xp")) }
+    val speaker = remember { Speaker(context) }
+    DisposableEffect(speaker) { onDispose { speaker.shutdown() } }
+    fun speak(text: String) {
+        val rate = listOf(0.75f, 1.0f, 1.25f)[speechRateIdx.coerceIn(0, 2)]
+        if (!speaker.speak(text, rate)) {
+            message = "Synthèse vocale pas encore prête ou indisponible en français sur ce téléphone."
+        }
+    }
+    fun addXp(points: Int) {
+        xp += points
+        store.addStat("xp", points)
+    }
 
     val builtinKeys = remember { BUILTIN_WORDS.map { dedupeKey(it.word, it.definition) }.toSet() }
     val allWords: List<WordEntry> = BUILTIN_WORDS + myWords.filter { dedupeKey(it.word, it.definition) !in builtinKeys }
@@ -181,7 +272,8 @@ private fun LeafFrancaisApp(store: AppStore) {
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                val json = buildExportJson(ExportData(myWords.toList(), notes.toList(), favorites.toSet(), wordNotes.toMap()))
+                val json = buildExportJson(ExportData(myWords.toList(), notes.toList(), favorites.toSet(),
+                    wordNotes.toMap(), xp = xp, reviewBoxes = reviewBoxes.toMap()))
                 context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                 message = "Export réussi : ${myWords.size} mot(s), ${notes.size} note(s), ${favorites.size} favori(s)."
             } catch (e: Exception) { message = "Export impossible : ${e.message}" }
@@ -206,6 +298,11 @@ private fun LeafFrancaisApp(store: AppStore) {
                 var addedWordNotes = 0
                 data.wordNotes.forEach { (k, v) -> if (wordNotes[k].isNullOrBlank()) { wordNotes[k] = v; addedWordNotes++ } }
                 store.saveWordNotes(wordNotes.toMap())
+                if (data.xp > xp) { xp = data.xp; store.setStatAtLeast("xp", data.xp) }
+                data.reviewBoxes.forEach { (k, v) ->
+                    if (v > (reviewBoxes[k] ?: 0)) reviewBoxes[k] = v
+                }
+                store.saveReviewBoxes(reviewBoxes.toMap())
                 message = "Import terminé sans doublons : +$addedWords mot(s), +$addedNotes note(s), " +
                     "+$addedFavorites favori(s), +$addedWordNotes note(s) de mot."
             } catch (e: Exception) { message = "Import impossible : ${e.message}" }
@@ -235,7 +332,7 @@ private fun LeafFrancaisApp(store: AppStore) {
                 Spacer(Modifier.height(12.dp))
                 Text("LeafFrançais", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "${allWords.size} mots hors ligne · ${categoriesWithCounts(allWords).size} catégories · tes mots restent sur ton téléphone",
+                    "${allWords.size} mots avec définitions · lexique géant ${LexiqueGeant.FORMES} formes hors ligne · tes mots restent sur ton téléphone",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary
                 )
                 if (welcome.isNotBlank()) {
@@ -275,6 +372,8 @@ private fun LeafFrancaisApp(store: AppStore) {
                         filterMode = filterMode, onFilterMode = { filterMode = it },
                         favorites = favorites.toSet(), history = history.toList(),
                         compact = compact, gridMode = gridMode, calmMode = calmMode, sortMode = sortMode,
+                        showDefinitions = showDefinitions, showDailyWord = showDailyWord,
+                        onSpeak = { speak(it) }, onMessage = { message = it },
                         letter = letter, onLetter = { letter = it },
                         traitFilter = traitFilter, onTraitFilter = { traitFilter = it },
                         onOpen = { openWord(it) }, onToggleFavorite = { toggleFavorite(it) },
@@ -302,13 +401,38 @@ private fun LeafFrancaisApp(store: AppStore) {
                             store.addStat("cards_seen"); if (known) store.addStat("cards_known")
                         },
                         onQuizAnswer = { correct ->
-                            store.addStat("quiz_total"); if (correct) store.addStat("quiz_score")
-                        }
+                            store.addStat("quiz_total")
+                            if (correct) { store.addStat("quiz_score"); addXp(5) }
+                        },
+                        onCardKnown = { addXp(2) }
+                    )
+                    Screen.JEUX -> JeuxScreen(
+                        allWords = allWords, store = store, xp = xp,
+                        favoritesCount = favorites.size, myWordsCount = myWords.size,
+                        notesCount = notes.size,
+                        onSpeak = { speak(it) }, onMessage = { message = it },
+                        onReward = { points -> addXp(points) },
+                        onOpenWord = { openWord(it) }
                     )
                     Screen.NOTES -> NotesScreen(
                         notes = notes.toList(),
                         onAdd = { addingNote = true },
-                        onEdit = { editingNote = it }
+                        onEdit = { editingNote = it },
+                        onDuplicate = { note ->
+                            notes.add(0, note.copy(
+                                id = System.currentTimeMillis(),
+                                title = note.title.ifBlank { "Sans titre" } + " (copie)",
+                                updated = System.currentTimeMillis(), pinned = false))
+                            store.saveNotes(notes.toList())
+                            message = "Note dupliquée."
+                        },
+                        onTogglePin = { note ->
+                            val idx = notes.indexOfFirst { it.id == note.id }
+                            if (idx >= 0) {
+                                notes[idx] = note.copy(pinned = !note.pinned)
+                                store.saveNotes(notes.toList())
+                            }
+                        }
                     )
                     Screen.REGLAGES -> SettingsScreen(
                         theme = theme,
@@ -341,8 +465,16 @@ private fun LeafFrancaisApp(store: AppStore) {
                         },
                         historyCount = history.size,
                         onClearHistory = { history.clear(); store.saveHistory(emptyList()); message = "Historique effacé." },
-                        statsText = "Cartes vues : ${store.stat("cards_seen")} (sues : ${store.stat("cards_known")}) · " +
-                            "Quiz : ${store.stat("quiz_score")} bonne(s) réponse(s) sur ${store.stat("quiz_total")}",
+                        statsText = "Niveau ${levelForXp(xp)} · $xp XP · Cartes vues : ${store.stat("cards_seen")} " +
+                            "(sues : ${store.stat("cards_known")}) · Quiz : ${store.stat("quiz_score")} bonne(s) " +
+                            "réponse(s) sur ${store.stat("quiz_total")} · Parties gagnées : ${store.stat("games_won")} · " +
+                            "Défis quotidiens : ${store.stat("daily_done")}",
+                        showDefinitions = showDefinitions,
+                        onShowDefinitions = { showDefinitions = it; store.saveUi("showdefs", it) },
+                        showDailyWord = showDailyWord,
+                        onShowDailyWord = { showDailyWord = it; store.saveUi("dailyword", it) },
+                        speechRateIdx = speechRateIdx,
+                        onSpeechRate = { speechRateIdx = it; store.saveUi("speechrate", it) },
                         onClearCrash = { store.clearCrash(); message = "Journal de plantage effacé." },
                         onExport = { exportLauncher.launch("leaffrancais-export.json") },
                         onImport = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
@@ -376,6 +508,7 @@ private fun LeafFrancaisApp(store: AppStore) {
                 }) else null,
                 related = { name -> allWords.firstOrNull { it.key == normalize(name) } },
                 onOpenRelated = { openWord(it) },
+                onSpeak = { speak(it) },
                 onClose = { selectedWord = null }
             )
         }
@@ -437,6 +570,8 @@ private fun DicoScreen(
     filterMode: FilterMode, onFilterMode: (FilterMode) -> Unit,
     favorites: Set<String>, history: List<String>,
     compact: Boolean, gridMode: Boolean, calmMode: Boolean, sortMode: String,
+    showDefinitions: Boolean, showDailyWord: Boolean,
+    onSpeak: (String) -> Unit, onMessage: (String) -> Unit,
     letter: String?, onLetter: (String?) -> Unit,
     traitFilter: String?, onTraitFilter: (String?) -> Unit,
     onOpen: (WordEntry) -> Unit, onToggleFavorite: (WordEntry) -> Unit,
@@ -446,15 +581,40 @@ private fun DicoScreen(
     val wordOfDay = remember(epochDay, allWords.size) { wordOfDay(BUILTIN_WORDS, epochDay) }
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
+    var natureFilter by remember { mutableStateOf<String?>(null) }
+    val dicoContext = LocalContext.current
+    var lexiqueLoading by remember { mutableStateOf(false) }
+    var lexiqueResults by remember { mutableStateOf<List<WordEntry>?>(null) }
+    var lexiqueQuery by remember { mutableStateOf("") }
+    val voiceSearch = rememberVoiceInput(
+        onText = { heard -> onQuery(heard); onMessage("Recherche vocale : « $heard »") },
+        onError = { onMessage(it) }
+    )
+    fun searchLexiqueGeant() {
+        val q = query.trim()
+        if (q.length < 2) { onMessage("Écris au moins 2 lettres pour chercher dans le lexique géant."); return }
+        lexiqueLoading = true
+        lexiqueQuery = q
+        Thread {
+            val ok = LexiqueGeant.ensureLoaded(dicoContext)
+            val found = if (ok) LexiqueGeant.search(q).map { it.toWordEntry() } else emptyList()
+            Handler(Looper.getMainLooper()).post {
+                lexiqueLoading = false
+                if (ok) lexiqueResults = found
+                else onMessage("Lexique géant illisible dans cette APK : signale-le, tes mots ne risquent rien.")
+            }
+        }.start()
+    }
     val base = when (filterMode) {
         FilterMode.TOUS -> allWords
         FilterMode.FAVORIS -> allWords.filter { it.key in favorites }
         FilterMode.RECENTS -> history.mapNotNull { key -> allWords.firstOrNull { it.key == key } }
         FilterMode.MES_MOTS -> myWords
     }
-    var results = if (filterMode == FilterMode.RECENTS && query.isBlank() && category == null) base
-        else searchWords(base, query, category)
-    if (letter != null) results = results.filter { normalize(it.word).startsWith(letter) }
+    var results = if (filterMode == FilterMode.RECENTS && query.isBlank() && category == null &&
+        natureFilter == null && letter == null) base
+        else advancedSearch(base, query, category, natureFilter, letter,
+            favoritesOnly = false, favorites = favorites)
     if (category == "Traits de caractère" && traitFilter != null) {
         results = results.filter { traitTone(it) == traitFilter }
     }
@@ -478,7 +638,7 @@ private fun DicoScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
-        if (query.isBlank() && category == null && filterMode == FilterMode.TOUS && wordOfDay != null && !calmMode) {
+        if (query.isBlank() && category == null && filterMode == FilterMode.TOUS && wordOfDay != null && !calmMode && showDailyWord) {
             Card(
                 Modifier.fillMaxWidth().clickable { onOpen(wordOfDay) },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
@@ -496,6 +656,8 @@ private fun DicoScreen(
                 value = query, onValueChange = onQuery, modifier = Modifier.weight(1f),
                 label = { Text("Rechercher un mot, sans accents si tu veux") }, singleLine = true
             )
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = voiceSearch) { Text("Micro") }
             Spacer(Modifier.width(8.dp))
             Button(onClick = onAddWord) { Text("+ Mot") }
         }
@@ -537,6 +699,24 @@ private fun DicoScreen(
                     label = { Text(c.uppercase()) })
             }
         }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = natureFilter == null, onClick = { natureFilter = null },
+                label = { Text("Toutes natures") })
+            naturesWithCounts(allWords).take(8).forEach { (nature, count) ->
+                FilterChip(selected = natureFilter == nature,
+                    onClick = { natureFilter = if (natureFilter == nature) null else nature },
+                    label = { Text("$nature ($count)") })
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = { searchLexiqueGeant() }, enabled = !lexiqueLoading,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (lexiqueLoading) "Chargement du lexique géant…"
+                else "Chercher « ${query.ifBlank { "…" }} » dans le lexique géant (${LexiqueGeant.FORMES} formes)")
+        }
         Spacer(Modifier.height(8.dp))
         if (selectionMode) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -571,7 +751,7 @@ private fun DicoScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 gridItems(results, key = { it.id + "|" + it.key }) { word ->
-                    WordCard(word, word.key in favorites, compact, calmMode,
+                    WordCard(word, word.key in favorites, compact, calmMode, showDefinitions,
                         selectionMode, word.id in selectedIds,
                         onOpen = { onOpen(word) }, onToggleFavorite = { onToggleFavorite(word) },
                         onToggleSelect = {
@@ -582,7 +762,7 @@ private fun DicoScreen(
         } else {
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
                 items(results, key = { it.id + "|" + it.key }) { word ->
-                    WordCard(word, word.key in favorites, compact, calmMode,
+                    WordCard(word, word.key in favorites, compact, calmMode, showDefinitions,
                         selectionMode, word.id in selectedIds,
                         onOpen = { onOpen(word) }, onToggleFavorite = { onToggleFavorite(word) },
                         onToggleSelect = {
@@ -593,12 +773,47 @@ private fun DicoScreen(
             }
         }
     }
+    lexiqueResults?.let { found ->
+        AlertDialog(
+            onDismissRequest = { lexiqueResults = null },
+            title = { Text("Lexique géant : « $lexiqueQuery »", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        if (found.isEmpty()) "Aucune forme trouvée pour « $lexiqueQuery » dans les ${LexiqueGeant.FORMES} formes."
+                        else "${found.size} forme(s) affichée(s) sur ${LexiqueGeant.FORMES} formes " +
+                            "(${LexiqueGeant.GRAPHIES} graphies, ${LexiqueGeant.LEMMES} lemmes). " +
+                            "Touche une forme pour sa fiche.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(Modifier.height(420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(found, key = { it.id }) { entry ->
+                            Card(Modifier.fillMaxWidth().clickable {
+                                lexiqueResults = null; onOpen(entry)
+                            }) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(entry.word, style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold)
+                                    Text(entry.nature + if (entry.synonyms.isNotBlank())
+                                        " · forme de « ${entry.synonyms} »" else " · lemme",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { lexiqueResults = null }) { Text("Fermer") } }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WordCard(
     word: WordEntry, isFavorite: Boolean, compact: Boolean, calmMode: Boolean,
+    showDefinitions: Boolean,
     selectionMode: Boolean, selected: Boolean,
     onOpen: () -> Unit, onToggleFavorite: () -> Unit, onToggleSelect: () -> Unit
 ) {
@@ -628,7 +843,7 @@ private fun WordCard(
                 }
                 Text("${word.nature} · ${word.category}", style = MaterialTheme.typography.labelMedium,
                     color = categoryColor(word.category))
-                if (!compact) {
+                if (!compact && showDefinitions) {
                     Text(word.definition, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                 }
             }
@@ -659,23 +874,113 @@ private fun WordCard(
 @Composable
 private fun CategoriesScreen(allWords: List<WordEntry>, onChoose: (String) -> Unit) {
     val categories = categoriesWithCounts(allWords)
+    var section by remember { mutableStateOf("categories") }
+    var exprQuery by remember { mutableStateOf("") }
+    val expressions = EXPRESSIONS.filter {
+        exprQuery.isBlank() || normalize(it.text).contains(normalize(exprQuery)) ||
+            normalize(it.meaning).contains(normalize(exprQuery)) ||
+            normalize(it.theme).contains(normalize(exprQuery))
+    }
     Column(Modifier.fillMaxSize()) {
         Text("Catégories de mots", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("Touche une catégorie pour voir ses mots.", style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(8.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Lexique géant hors ligne", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold)
+                Text(
+                    "${LexiqueGeant.FORMES} formes françaises embarquées (${LexiqueGeant.GRAPHIES} graphies " +
+                        "distinctes, ${LexiqueGeant.LEMMES} lemmes), cherchables depuis le Dictionnaire. " +
+                        "Le français compte quelques centaines de milliers de mots selon ce que l'on compte " +
+                        "(lemmes, formes conjuguées et accordées, noms propres…) : pas des centaines de " +
+                        "millions, et aucun doublon n'est gonflé ici. Source : Lexique 3.83 " +
+                        "(lexique.org, licence CC BY-SA 4.0), chargé seulement quand tu cherches dedans " +
+                        "pour garder l'ouverture rapide.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
         Spacer(Modifier.height(10.dp))
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(150.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            gridItems(categories, key = { it.first }) { (name, count) ->
-                Card(Modifier.clickable { onChoose(name) }) {
-                    Column(Modifier.padding(14.dp)) {
-                        Box(Modifier.size(16.dp).clip(CircleShape).background(categoryColor(name)))
-                        Spacer(Modifier.height(8.dp))
-                        Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("$count mot(s)", style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = section == "categories", onClick = { section = "categories" },
+                label = { Text("Catégories") })
+            FilterChip(selected = section == "expressions", onClick = { section = "expressions" },
+                label = { Text("Expressions (${EXPRESSIONS.size})") })
+            FilterChip(selected = section == "citations", onClick = { section = "citations" },
+                label = { Text("Citations") })
+            FilterChip(selected = section == "etymologie", onClick = { section = "etymologie" },
+                label = { Text("Étymologie") })
+        }
+        Spacer(Modifier.height(10.dp))
+        when (section) {
+            "expressions" -> {
+                OutlinedTextField(exprQuery, { exprQuery = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Chercher une expression ou un thème") }, singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(expressions, key = { it.text }) { expr ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(expr.theme, style = MaterialTheme.typography.labelMedium,
+                                    color = categoryColor("Expressions"))
+                                Text(expr.text, style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold)
+                                Text(expr.meaning, style = MaterialTheme.typography.bodyMedium)
+                                Text("« ${expr.example} »", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+            "citations" -> {
+                Text("Citations originales écrites pour LeafFrançais, sans auteur inventé.",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(CITATIONS_LEAF, key = { it }) { citation ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Text("« $citation »", Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+            "etymologie" -> {
+                Text("Origines bien établies, formulées prudemment. Aussi visible dans la fiche du mot.",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ETYMOLOGIES, key = { it.word }) { entry ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(entry.word, style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold)
+                                Text(entry.origin, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(150.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    gridItems(categories, key = { it.first }) { (name, count) ->
+                        Card(Modifier.clickable { onChoose(name) }) {
+                            Column(Modifier.padding(14.dp)) {
+                                Box(Modifier.size(16.dp).clip(CircleShape).background(categoryColor(name)))
+                                Spacer(Modifier.height(8.dp))
+                                Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("$count mot(s)", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }
@@ -687,7 +992,8 @@ private fun CategoriesScreen(allWords: List<WordEntry>, onChoose: (String) -> Un
 private fun RevisionScreen(
     allWords: List<WordEntry>, favorites: Set<String>,
     reviewBoxes: Map<String, Int>,
-    onReview: (WordEntry, Boolean) -> Unit, onQuizAnswer: (Boolean) -> Unit
+    onReview: (WordEntry, Boolean) -> Unit, onQuizAnswer: (Boolean) -> Unit,
+    onCardKnown: () -> Unit
 ) {
     var mode by remember { mutableStateOf("cartes") }
     var favoritesOnly by remember { mutableStateOf(false) }
@@ -714,7 +1020,10 @@ private fun RevisionScreen(
         if (pool.size < 4) {
             Text("Il faut au moins 4 mots dans cette sélection pour réviser. Ajoute des favoris avec l'étoile, ou décoche « Mes favoris ».")
         } else if (mode == "cartes") {
-            Flashcards(pool, reviewBoxes, onReview)
+            Flashcards(pool, reviewBoxes) { word, known ->
+                onReview(word, known)
+                if (known) onCardKnown()
+            }
         } else {
             Quiz(pool, onQuizAnswer)
         }
@@ -827,36 +1136,69 @@ private fun Quiz(pool: List<WordEntry>, onQuizAnswer: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun NotesScreen(notes: List<NoteEntry>, onAdd: () -> Unit, onEdit: (NoteEntry) -> Unit) {
+private fun NotesScreen(
+    notes: List<NoteEntry>, onAdd: () -> Unit, onEdit: (NoteEntry) -> Unit,
+    onDuplicate: (NoteEntry) -> Unit, onTogglePin: (NoteEntry) -> Unit
+) {
     var query by remember { mutableStateOf("") }
+    var categoryFilter by remember { mutableStateOf<String?>(null) }
+    val categories = notes.map { it.category }.distinct().sortedBy { normalize(it) }
     val results = notes.filter {
-        query.isBlank() || normalize(it.title).contains(normalize(query)) ||
-            normalize(it.content).contains(normalize(query)) || normalize(it.category).contains(normalize(query))
-    }.sortedByDescending { it.updated }
+        (categoryFilter == null || it.category == categoryFilter) &&
+            (query.isBlank() || normalize(it.title).contains(normalize(query)) ||
+                normalize(it.content).contains(normalize(query)) ||
+                normalize(it.category).contains(normalize(query)) ||
+                normalize(it.tags).contains(normalize(query)))
+    }.sortedWith(compareByDescending<NoteEntry> { it.pinned }.thenByDescending { it.updated })
     Column(Modifier.fillMaxSize()) {
         Text("Mes notes de langue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Règles que tu confonds, phrases que tu aimes, idées de mots…", style = MaterialTheme.typography.bodySmall)
+        Text("Règles que tu confonds, phrases que tu aimes, idées de mots… Épingle l'essentiel, " +
+            "ajoute des étiquettes, duplique un modèle.", style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f),
-                label = { Text("Rechercher dans mes notes") }, singleLine = true)
+                label = { Text("Rechercher (titre, texte, étiquette…)") }, singleLine = true)
             Spacer(Modifier.width(8.dp))
             Button(onClick = onAdd) { Text("+ Note") }
+        }
+        if (categories.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = categoryFilter == null, onClick = { categoryFilter = null },
+                    label = { Text("Toutes catégories") })
+                categories.forEach { cat ->
+                    FilterChip(selected = categoryFilter == cat,
+                        onClick = { categoryFilter = if (categoryFilter == cat) null else cat },
+                        label = { Text(cat) })
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         if (results.isEmpty()) {
             Text(if (notes.isEmpty()) "Aucune note pour l'instant. Touche « + Note » pour commencer."
-                else "Aucune note trouvée pour « $query ».")
+                else "Aucune note trouvée avec ces filtres.")
         }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(results, key = { it.id }) { note ->
                 Card(Modifier.fillMaxWidth().clickable { onEdit(note) }) {
                     Column(Modifier.padding(14.dp)) {
-                        Text(note.title.ifBlank { "Sans titre" }, style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold)
-                        Text(note.category, style = MaterialTheme.typography.labelMedium,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text((if (note.pinned) "★ " else "") + note.title.ifBlank { "Sans titre" },
+                                Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold)
+                            Text("${note.content.split(Regex("\\s+")).count { it.isNotBlank() }} mot(s)",
+                                style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(note.category + if (note.tags.isNotBlank()) " · ${note.tags}" else "",
+                            style = MaterialTheme.typography.labelMedium,
                             color = categoryColor(note.category))
                         Text(note.content, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { onTogglePin(note) }) {
+                                Text(if (note.pinned) "Désépingler" else "Épingler")
+                            }
+                            TextButton(onClick = { onDuplicate(note) }) { Text("Dupliquer") }
+                        }
                     }
                 }
             }
@@ -880,6 +1222,9 @@ private fun SettingsScreen(
     onRestoreWord: (WordEntry) -> Unit, onRestoreNote: (NoteEntry) -> Unit,
     onEmptyTrash: () -> Unit,
     historyCount: Int, onClearHistory: () -> Unit, statsText: String,
+    showDefinitions: Boolean, onShowDefinitions: (Boolean) -> Unit,
+    showDailyWord: Boolean, onShowDailyWord: (Boolean) -> Unit,
+    speechRateIdx: Int, onSpeechRate: (Int) -> Unit,
     onExport: () -> Unit, onImport: () -> Unit
 ) {
     var hex by remember { mutableStateOf(theme.accentArgb?.let { Color(it).toHex() } ?: "") }
@@ -963,6 +1308,22 @@ private fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = showDefinitions, onClick = { onShowDefinitions(!showDefinitions) },
+                label = { Text("Définitions dans la liste") })
+            FilterChip(selected = showDailyWord, onClick = { onShowDailyWord(!showDailyWord) },
+                label = { Text("Mot du jour") })
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Vitesse de la voix (prononciation et dictée)", style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Lente", "Normale", "Rapide").forEachIndexed { idx, label ->
+                FilterChip(selected = speechRateIdx == idx, onClick = { onSpeechRate(idx) },
+                    label = { Text(label) })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = sortMode == "alpha", onClick = { onSortMode("alpha") },
                 label = { Text("Tri alphabétique") })
             FilterChip(selected = sortMode == "categorie", onClick = { onSortMode("categorie") },
@@ -1024,9 +1385,13 @@ private fun SettingsScreen(
         Spacer(Modifier.height(16.dp))
         Text("À propos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "LeafFrançais 0.2.0. Sauvegarde automatique : chaque mot, note, favori et réglage est " +
+            "LeafFrançais 0.3.0. Sauvegarde automatique : chaque mot, note, favori et réglage est " +
                 "enregistré immédiatement sur le téléphone. Dictionnaire hors ligne : définitions et exemples rédigés " +
                 "spécialement pour l'application, aucun dictionnaire commercial copié. " +
+                "Lexique géant : ${LexiqueGeant.FORMES} formes (${LexiqueGeant.GRAPHIES} graphies, " +
+                "${LexiqueGeant.LEMMES} lemmes), adaptation de Lexique 3.83 (lexique.org, CC BY-SA 4.0), " +
+                "chargée seulement quand tu cherches dedans. Le français compte quelques centaines de " +
+                "milliers de mots, pas des centaines de millions. " +
                 "Tes anciens mots sont relus dans leur format d'origine et conservés sans perte.",
             style = MaterialTheme.typography.bodyMedium
         )
@@ -1048,9 +1413,13 @@ private fun WordDialog(
     onToggleFavorite: () -> Unit, onSaveNote: (String) -> Unit,
     onEdit: (() -> Unit)?, onDelete: (() -> Unit)?,
     related: (String) -> WordEntry?, onOpenRelated: (WordEntry) -> Unit,
+    onSpeak: (String) -> Unit,
     onClose: () -> Unit
 ) {
     var noteText by remember(word.key) { mutableStateOf(note) }
+    val dialogContext = LocalContext.current
+    var lexiqueForms by remember(word.key) { mutableStateOf<List<String>?>(null) }
+    var lexiqueFormsLoading by remember(word.key) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onClose,
         title = {
@@ -1067,6 +1436,22 @@ private fun WordDialog(
                     style = MaterialTheme.typography.labelLarge, color = categoryColor(word.category))
                 Spacer(Modifier.height(8.dp))
                 Text(word.definition, style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onSpeak(word.word) }) { Text("Écouter le mot") }
+                    OutlinedButton(onClick = { onSpeak(word.word + ". " + word.definition) }) {
+                        Text("Écouter la définition")
+                    }
+                    if (word.example.isNotBlank()) {
+                        OutlinedButton(onClick = { onSpeak(word.example) }) { Text("Écouter l'exemple") }
+                    }
+                }
+                etymologyFor(word)?.let { etymology ->
+                    Spacer(Modifier.height(10.dp))
+                    Text("Étymologie", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(etymology.origin, style = MaterialTheme.typography.bodyMedium)
+                }
                 if (word.example.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Text("Exemple", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -1105,6 +1490,50 @@ private fun WordDialog(
                     Text("Passé composé : ${conj.passeCompose}", style = MaterialTheme.typography.bodyMedium)
                     Text("Imparfait : ${conj.imparfait}", style = MaterialTheme.typography.bodyMedium)
                     Text("Futur : ${conj.futur}", style = MaterialTheme.typography.bodyMedium)
+                    if (conj.conditionnel.isNotBlank()) {
+                        Text("Conditionnel : ${conj.conditionnel}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (conj.imperatif.isNotBlank()) {
+                        Text("Impératif : ${conj.imperatif}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (word.nature.startsWith("verbe") || word.category == "Lexique géant") {
+                    Spacer(Modifier.height(12.dp))
+                    val lemma = if (word.category == "Lexique géant" && word.synonyms.isNotBlank())
+                        word.synonyms else word.word
+                    OutlinedButton(
+                        enabled = !lexiqueFormsLoading,
+                        onClick = {
+                            lexiqueFormsLoading = true
+                            Thread {
+                                val ok = LexiqueGeant.ensureLoaded(dialogContext)
+                                val forms = if (ok) LexiqueGeant.formsForLemma(lemma) else emptyList()
+                                val grouped = forms.groupBy {
+                                    LexiqueGeant.decodeInfover(it.infover).ifBlank { "autre forme" }
+                                }.entries.take(40).map { (label, entries) ->
+                                    "$label : " + entries.map { it.ortho }.distinct().joinToString(", ")
+                                }
+                                Handler(Looper.getMainLooper()).post {
+                                    lexiqueFormsLoading = false
+                                    lexiqueForms = grouped
+                                }
+                            }.start()
+                        }
+                    ) {
+                        Text(if (lexiqueFormsLoading) "Chargement des formes…"
+                            else "Formes fléchies du lexique géant")
+                    }
+                    lexiqueForms?.let { forms ->
+                        Spacer(Modifier.height(8.dp))
+                        if (forms.isEmpty()) {
+                            Text("Aucune forme verbale attestée pour « $lemma » dans Lexique 3.83.",
+                                style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            forms.forEach { line ->
+                                Text(line, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(noteText, { noteText = it }, Modifier.fillMaxWidth(),
@@ -1190,6 +1619,8 @@ private fun NoteFormDialog(
     var title by remember { mutableStateOf(initial?.title ?: "") }
     var content by remember { mutableStateOf(initial?.content ?: "") }
     var category by remember { mutableStateOf(initial?.category ?: "Langue") }
+    var tags by remember { mutableStateOf(initial?.tags ?: "") }
+    var pinned by remember { mutableStateOf(initial?.pinned ?: false) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (initial == null) "Nouvelle note de langue" else "Modifier la note", fontWeight = FontWeight.Bold) },
@@ -1201,6 +1632,26 @@ private fun NoteFormDialog(
                     label = { Text("Ma note") }, minLines = 4)
                 OutlinedTextField(category, { category = it }, Modifier.fillMaxWidth(),
                     label = { Text("Catégorie") }, singleLine = true)
+                OutlinedTextField(tags, { tags = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Étiquettes (ex. accord, verbe, à revoir)") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = pinned, onCheckedChange = { pinned = it })
+                    Text("Épingler en haut de mes notes")
+                }
+                if (initial == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            if (title.isBlank()) title = "Règle à retenir"
+                            if (content.isBlank()) content =
+                                "Règle : \nExemple correct : \nErreur à éviter : \nMon astuce : "
+                        }) { Text("Modèle règle") }
+                        OutlinedButton(onClick = {
+                            if (title.isBlank()) title = "Phrase que j'aime"
+                            if (content.isBlank()) content =
+                                "Phrase : \nMot nouveau : \nCe que je retiens : "
+                        }) { Text("Modèle phrase") }
+                    }
+                }
                 if (onDelete != null) {
                     TextButton(onClick = onDelete) {
                         Text("Supprimer cette note", color = MaterialTheme.colorScheme.error)
@@ -1216,11 +1667,283 @@ private fun NoteFormDialog(
                         id = initial?.id ?: System.currentTimeMillis(),
                         title = title.trim(), content = content.trim(),
                         category = category.trim().ifBlank { "Langue" },
-                        updated = System.currentTimeMillis()
+                        updated = System.currentTimeMillis(),
+                        pinned = pinned, tags = tags.trim()
                     ))
                 }
             ) { Text("Enregistrer") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Annuler") } }
     )
+}
+
+@Composable
+private fun JeuxScreen(
+    allWords: List<WordEntry>, store: AppStore, xp: Int,
+    favoritesCount: Int, myWordsCount: Int, notesCount: Int,
+    onSpeak: (String) -> Unit, onMessage: (String) -> Unit,
+    onReward: (Int) -> Unit, onOpenWord: (WordEntry) -> Unit
+) {
+    var mode by remember { mutableStateOf("defi") }
+    var statsTick by remember { mutableIntStateOf(0) }
+    val level = levelForXp(xp)
+    val (xpInLevel, xpNeeded) = xpProgress(xp)
+    val badges = badgesFor(
+        xp = xp, favorites = favoritesCount, myWords = myWordsCount, notes = notesCount,
+        quizScore = store.stat("quiz_score"), gamesWon = store.stat("games_won"),
+        dailyDone = store.stat("daily_done"), cardsKnown = store.stat("cards_known")
+    )
+    fun gameWon(points: Int) {
+        store.addStat("games_won")
+        onReward(points)
+        statsTick++
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text("Jeux de mots", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+            Column(Modifier.padding(14.dp)) {
+                Text("Niveau $level · $xp XP", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))
+                    .background(MaterialTheme.colorScheme.surface)) {
+                    Box(Modifier.fillMaxWidth(
+                        if (xpNeeded == 0) 1f else xpInLevel.toFloat() / xpNeeded.toFloat()
+                    ).height(10.dp).clip(RoundedCornerShape(5.dp))
+                        .background(MaterialTheme.colorScheme.primary))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("$xpInLevel / $xpNeeded XP avant le niveau ${level + 1}. " +
+                    "Quiz, cartes, jeux et défi du jour font grandir ton niveau, tout reste sur ton téléphone.",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                Text("Badges (${badges.count { it.earned }}/${badges.size})",
+                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                badges.forEach { badge ->
+                    Text((if (badge.earned) "★ " else "☆ ") + badge.title + " — " + badge.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (badge.earned) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("defi" to "Défi du jour", "pendu" to "Pendu", "anagramme" to "Anagrammes",
+                "cache" to "Mot caché", "dictee" to "Dictée").forEach { (id, label) ->
+                FilterChip(selected = mode == id, onClick = { mode = id }, label = { Text(label) })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        when (mode) {
+            "defi" -> DailyChallengeGame(allWords, store, onReward, onOpenWord) { statsTick++ }
+            "pendu" -> HangmanGame(allWords, onSpeak, onOpenWord) { gameWon(15) }
+            "anagramme" -> GuessWordGame(allWords, kind = "anagramme", onSpeak, onMessage, onOpenWord) { gameWon(10) }
+            "cache" -> GuessWordGame(allWords, kind = "cache", onSpeak, onMessage, onOpenWord) { gameWon(10) }
+            else -> GuessWordGame(allWords, kind = "dictee", onSpeak, onMessage, onOpenWord) { gameWon(15) }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun DailyChallengeGame(
+    allWords: List<WordEntry>, store: AppStore,
+    onReward: (Int) -> Unit, onOpenWord: (WordEntry) -> Unit, onDone: () -> Unit
+) {
+    val epochDay = System.currentTimeMillis() / 86_400_000L
+    val challenge = remember(epochDay, allWords.size) { dailyChallenge(allWords, epochDay) }
+    var answer by remember(epochDay) { mutableStateOf("") }
+    var feedback by remember(epochDay) { mutableStateOf<String?>(null) }
+    var doneToday by remember(epochDay) {
+        mutableStateOf(store.uiString("daily_done_day", "") == epochDay.toString())
+    }
+    if (challenge == null) {
+        Text("Pas assez de mots pour le défi du jour.")
+        return
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Défi du jour · +25 XP", style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text(challenge.prompt, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(12.dp))
+            if (doneToday) {
+                Text("Défi du jour déjà réussi : bravo ! Le mot était « ${challenge.word.word} ».",
+                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { onOpenWord(challenge.word) }) { Text("Voir la fiche du mot") }
+            } else {
+                OutlinedTextField(answer, { answer = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Ta réponse") }, singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    if (isCorrectGuess(challenge.word.word, answer)) {
+                        doneToday = true
+                        store.saveUi("daily_done_day", epochDay.toString())
+                        store.addStat("daily_done")
+                        onReward(25)
+                        onDone()
+                        feedback = "Bravo ! C'était « ${challenge.word.word} ». +25 XP"
+                    } else {
+                        feedback = "Pas encore. Relis l'indice et réessaie, sans accents si tu veux."
+                    }
+                }, Modifier.fillMaxWidth()) { Text("Valider") }
+                feedback?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HangmanGame(
+    allWords: List<WordEntry>, onSpeak: (String) -> Unit,
+    onOpenWord: (WordEntry) -> Unit, onWon: () -> Unit
+) {
+    var seed by remember { mutableIntStateOf(Random.nextInt()) }
+    val word = remember(seed, allWords.size) { pickGameWord(allWords, seed.toLong()) }
+    val guessed = remember(seed) { mutableStateListOf<Char>() }
+    var rewarded by remember(seed) { mutableStateOf(false) }
+    if (word == null) { Text("Pas assez de mots pour le pendu."); return }
+    val errors = hangmanErrors(word.word, guessed.toSet())
+    val won = hangmanWon(word.word, guessed.toSet())
+    val lost = errors >= 8 && !won
+    LaunchedEffect(won) {
+        if (won && !rewarded) {
+            rewarded = true
+            onWon()
+        }
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Pendu · +15 XP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(word.category + " · " + word.nature, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            Text(hangmanMask(word.word, guessed.toSet()),
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text("Erreurs : $errors / 8   " + "♥".repeat((8 - errors).coerceAtLeast(0)),
+                style = MaterialTheme.typography.bodyMedium)
+            Text("Indice : ${word.definition}", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
+            if (won) {
+                Text("Bravo ! Le mot était « ${word.word} ». +15 XP",
+                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+            } else if (lost) {
+                Text("Perdu cette fois : le mot était « ${word.word} ».",
+                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+            } else {
+                ('a'..'z').chunked(7).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        row.forEach { letter ->
+                            val used = letter in guessed
+                            FilterChip(
+                                selected = used, enabled = !used,
+                                onClick = { guessed.add(letter) },
+                                label = { Text(letter.uppercase()) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onSpeak(word.word) }) { Text("Écouter le mot") }
+                OutlinedButton(onClick = { onOpenWord(word) }) { Text("Fiche du mot") }
+                Button(onClick = { seed = Random.nextInt() }) { Text("Nouveau mot") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuessWordGame(
+    allWords: List<WordEntry>, kind: String,
+    onSpeak: (String) -> Unit, onMessage: (String) -> Unit,
+    onOpenWord: (WordEntry) -> Unit, onWon: () -> Unit
+) {
+    var seed by remember(kind) { mutableIntStateOf(Random.nextInt()) }
+    val word = remember(seed, kind, allWords.size) { pickGameWord(allWords, seed.toLong()) }
+    var answer by remember(seed, kind) { mutableStateOf("") }
+    var feedback by remember(seed, kind) { mutableStateOf<String?>(null) }
+    var solved by remember(seed, kind) { mutableStateOf(false) }
+    var revealed by remember(seed, kind) { mutableStateOf(false) }
+    val voiceAnswer = rememberVoiceInput(
+        onText = { heard -> answer = heard },
+        onError = { onMessage(it) }
+    )
+    if (word == null) { Text("Pas assez de mots pour ce jeu."); return }
+    val title = when (kind) {
+        "anagramme" -> "Anagrammes · +10 XP"
+        "cache" -> "Mot caché · +10 XP"
+        else -> "Dictée · +15 XP"
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            when (kind) {
+                "anagramme" -> {
+                    Text("Remets ces lettres dans l'ordre :", style = MaterialTheme.typography.bodyMedium)
+                    Text(anagramOf(word.word, seed.toLong()),
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Indice : ${word.definition}", style = MaterialTheme.typography.bodySmall)
+                }
+                "cache" -> {
+                    Text(hiddenMask(word.word),
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Indice : ${word.definition}", style = MaterialTheme.typography.bodySmall)
+                }
+                else -> {
+                    Text("Écoute le mot, puis écris-le. Tu peux réécouter autant de fois que tu veux.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { onSpeak(word.word) }) { Text("Écouter le mot à écrire") }
+                    if (word.example.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(onClick = { onSpeak(word.example) }) {
+                            Text("Écouter une phrase d'exemple")
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(answer, { answer = it }, Modifier.weight(1f),
+                    label = { Text("Ta réponse") }, singleLine = true, enabled = !solved)
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = voiceAnswer, enabled = !solved) { Text("Micro") }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (!solved && !revealed) {
+                Button(onClick = {
+                    if (isCorrectGuess(word.word, answer)) {
+                        solved = true
+                        onWon()
+                        feedback = "Bravo ! C'était « ${word.word} »."
+                    } else {
+                        feedback = "Pas encore, réessaie. Les accents ne comptent pas."
+                    }
+                }, Modifier.fillMaxWidth()) { Text("Valider") }
+                TextButton(onClick = { revealed = true; feedback = "Le mot était « ${word.word} »." }) {
+                    Text("Révéler la réponse")
+                }
+            }
+            feedback?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onOpenWord(word) }) { Text("Fiche du mot") }
+                Button(onClick = { seed = Random.nextInt() }) { Text("Nouveau mot") }
+            }
+        }
+    }
 }
